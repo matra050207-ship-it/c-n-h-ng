@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ghi cân hàng</title>
+<meta name="claude:search" content="Công cụ ghi cân hàng bằng điện thoại. Quét mã vạch hoặc QR bằng camera, sau đó đọc số cân bằng giọng nói tiếng Việt, app tự ghi và xuất file Excel (CSV) hai cột: mã hàng, cân nặng. Giao diện đơn giản, dùng như app quét kiện hàng.">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1a1d21;--mut:#6b7280;--ac:#0b6e4f;--acx:#fff;--bd:#e3e6ea;--bad:#b42318}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#111315;--card:#1b1e21;--tx:#eceef0;--mut:#9aa1a9;--ac:#3ecf9b;--acx:#06281d;--bd:#2c3135;--bad:#ff8a80}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#111315;--card:#1b1e21;--tx:#eceef0;--mut:#9aa1a9;--ac:#3ecf9b;--acx:#06281d;--bd:#2c3135;--bad:#ff8a80}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:14px;max-width:560px;margin-inline:auto}
+h1{font-size:20px;margin:4px 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:12px}
+#reader{width:100%;min-height:0;border-radius:10px;overflow:hidden}
+button{font:inherit;border:0;border-radius:10px;padding:13px 16px;background:var(--ac);color:var(--acx);font-weight:600;width:100%}
+button.sec{background:transparent;color:var(--tx);border:1px solid var(--bd)}
+.row{display:flex;gap:8px;margin-top:8px}
+input{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)}
+.st{font-size:14px;color:var(--mut);margin:6px 0}
+.code{font-family:ui-monospace,Menlo,monospace;font-size:15px;word-break:break-all}
+.big{font-size:40px;font-weight:700;margin:4px 0}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:7px 4px;border-bottom:1px solid var(--bd)}
+td.n,th.n{text-align:right}
+.wrap{overflow-x:auto}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<h1>Ghi cân hàng</h1>
+
+<div class="card">
+  <div id="reader"></div>
+  <div class="st" id="status">Bấm “Bắt đầu quét” để mở camera.</div>
+  <button id="btnScan">Bắt đầu quét</button>
+  <div class="row"><input id="manual" placeholder="Hoặc gõ / quét bằng máy quét Bluetooth rồi Enter" inputmode="text" autocomplete="off"></div>
+</div>
+
+<div class="card" id="cur" hidden>
+  <div class="st">Mã hàng</div>
+  <div class="code" id="curCode"></div>
+  <div class="st">Cân (g) — đọc to số cân, ví dụ “hai nghìn năm trăm”</div>
+  <input id="curW" inputmode="numeric" placeholder="Cân nặng">
+  <div class="row">
+    <button class="sec" id="btnMic">🎤 Đọc lại</button>
+    <button id="btnSave">Lưu</button>
+  </div>
+  <div class="row"><button class="sec" id="btnSkip">Bỏ mã này</button></div>
+</div>
+
+<div class="card">
+  <div class="st"><b id="count">0</b> kiện đã ghi</div>
+  <div class="wrap"><table><thead><tr><th>Mã hàng</th><th class="n">Cân</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="row"><button class="sec" id="btnUndo">Xóa dòng cuối</button><button id="btnCsv">Xuất Excel</button></div>
+  <div class="row"><button class="sec" id="btnClear">Xóa hết (sau khi đã xuất)</button></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  var data=[],curCode=null,qr=null,scanning=false,rec=null,confirmDelete=false;
+  try{data=JSON.parse(localStorage.getItem('canhang')||'[]')}catch(e){data=[]}
+  function persist(){try{localStorage.setItem('canhang',JSON.stringify(data))}catch(e){}}
+  function status(t,bad){var s=$('status');s.textContent=t;s.className='st'+(bad?' err':'')}
+
+  function render(){
+    var tb=$('rows');tb.innerHTML='';
+    data.slice().reverse().forEach(function(r){
+      var tr=document.createElement('tr');
+      var a=document.createElement('td');a.className='code';a.textContent=r[0];
+      var b=document.createElement('td');b.className='n';b.textContent=r[1];
+      tr.appendChild(a);tr.appendChild(b);tb.appendChild(tr);
+    });
+    $('count').textContent=data.length;
+  }
+
+  /* ---- đổi giọng nói thành số ---- */
+  var D={'không':0,'một':1,'mốt':1,'hai':2,'ba':3,'bốn':4,'tư':4,'năm':5,'lăm':5,'nhăm':5,'sáu':6,'bảy':7,'bẩy':7,'tám':8,'chín':9};
+  function parseVN(t){
+    t=(t||'').toLowerCase().trim();
+    if(/\d/.test(t)){var d=t.replace(/[^\d]/g,'');return d?parseInt(d,10):null}
+    var w=t.split(/\s+/).filter(Boolean);
+    if(!w.length)return null;
+    if(w.every(function(x){return x in D}))return parseInt(w.map(function(x){return D[x]}).join(''),10);
+    var total=0,seg=0,n=null,sawK=false,other=false;
+    for(var i=0;i<w.length;i++){
+      var x=w[i];
+      if(x in D){n=D[x]}
+      else if(x==='mười'){seg+=10;other=true}
+      else if(x==='mươi'){seg+=(n==null?1:n)*10;n=null;other=true}
+      else if(x==='trăm'){seg+=(n==null?1:n)*100;n=null;other=true}
+      else if(x==='nghìn'||x==='ngàn'){seg+=(n==null?0:n);total+=(seg||1)*1000;seg=0;n=null;sawK=true}
+      else if(x==='rưỡi'){total+=500;n=null}
+      else if(x==='lẻ'||x==='linh'){other=true}
+    }
+    if(sawK&&seg===0&&n!=null&&!other){total+=n*100;n=null}
+    seg+=(n==null?0:n);
+    total+=seg;
+    return total||null;
+  }
+
+  /* ---- nhận giọng nói ---- */
+  function listen(){
+    var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(!SR){status('Trình duyệt không hỗ trợ nhận giọng nói. Dùng Chrome, hoặc gõ số cân.',true);return}
+    try{if(rec)rec.abort()}catch(e){}
+    rec=new SR();rec.lang='vi-VN';rec.interimResults=false;rec.maxAlternatives=3;
+    rec.onstart=function(){status('🎤 Đang nghe… đọc số cân')};
+    rec.onresult=function(e){
+      var res=e.results[0],v=null,heard='';
+      for(var i=0;i<res.length&&v==null;i++){heard=res[i].transcript;v=parseVN(heard)}
+      if(v!=null){$('curW').value=v;status('Nghe được: “'+heard+'” → '+v+'. Đúng thì bấm Lưu.')}
+      else status('Không hiểu “'+heard+'”. Bấm Đọc lại hoặc gõ số.',true);
+    };
+    rec.onerror=function(e){status('Lỗi mic: '+e.error+'. Kiểm tra quyền micro hoặc gõ số cân.',true)};
+    try{rec.start()}catch(e){}
+  }
+
+  /* ---- quét mã ---- */
+  function beep(){try{navigator.vibrate&&navigator.vibrate(80);var c=new (window.AudioContext||window.webkitAudioContext)(),o=c.createOscillator();o.frequency.value=900;o.connect(c.destination);o.start();setTimeout(function(){o.stop();c.close()},120)}catch(e){}}
+
+  function gotCode(code){
+    code=String(code).trim();if(!code)return;
+    curCode=code;beep();
+    $('curCode').textContent=code;$('curW').value='';$('cur').hidden=false;
+    var dup=data.some(function(r){return r[0]===code});
+    stopScan().then(function(){
+      status(dup?'⚠ Mã này đã ghi rồi. Vẫn có thể lưu thêm.':'Đã quét. Đọc số cân…',dup);
+      listen();
+    });
+  }
+  function startScan(){
+    if(scanning)return Promise.resolve();
+    if(typeof Html5Qrcode==='undefined'){status('Chưa tải được thư viện quét. Kiểm tra mạng.',true);return Promise.resolve()}
+    qr=qr||new Html5Qrcode('reader');
+    scanning=true;$('btnScan').textContent='Dừng quét';
+    return qr.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:160}},gotCode,function(){})
+      .then(function(){status('Hướng camera vào mã vạch / QR')})
+      .catch(function(err){scanning=false;$('btnScan').textContent='Bắt đầu quét';status('Không mở được camera: '+err+'. Dùng ô gõ mã bên dưới hoặc mở bằng Chrome.',true)});
+  }
+  function stopScan(){
+    if(!scanning||!qr)return Promise.resolve();
+    scanning=false;$('btnScan').textContent='Bắt đầu quét';
+    return qr.stop().catch(function(){});
+  }
+
+  function finish(){
+    $('cur').hidden=true;curCode=null;$('curW').value='';
+    startScan();
+  }
+  $('btnScan').onclick=function(){scanning?stopScan().then(function(){status('Đã dừng quét.')}):startScan()};
+  $('manual').addEventListener('keydown',function(e){if(e.key==='Enter'){var v=this.value;this.value='';gotCode(v)}});
+  $('btnMic').onclick=listen;
+  $('btnSkip').onclick=function(){try{rec&&rec.abort()}catch(e){}finish()};
+  $('btnSave').onclick=function(){
+    var w=parseVN($('curW').value);
+    if(!curCode||w==null){status('Chưa có số cân hợp lệ.',true);return}
+    try{rec&&rec.abort()}catch(e){}
+    data.push([curCode,w]);persist();render();finish();
+  };
+  $('btnUndo').onclick=function(){data.pop();persist();render()};
+  $('btnClear').onclick=function(){
+    if(!confirmDelete){confirmDelete=true;this.textContent='Bấm lần nữa để xóa hết';var b=this;setTimeout(function(){confirmDelete=false;b.textContent='Xóa hết (sau khi đã xuất)'},3500);return}
+    data=[];persist();render();confirmDelete=false;this.textContent='Xóa hết (sau khi đã xuất)';
+  };
+  $('btnCsv').onclick=function(){
+    if(!data.length){status('Chưa có dữ liệu để xuất.',true);return}
+    var lines=['Mã hàng,Cân (g)'].concat(data.map(function(r){return '="'+String(r[0]).replace(/"/g,'')+'",'+r[1]}));
+    var blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'});
+    var url=URL.createObjectURL(blob),a=document.createElement('a');
+    a.href=url;a.download='can-hang-'+new Date().toISOString().slice(0,10)+'.csv';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(url)},2000);
+  };
+  render();
+})();
+</script>
+</body>
+</html>
